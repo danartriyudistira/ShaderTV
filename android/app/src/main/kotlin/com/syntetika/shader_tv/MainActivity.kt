@@ -1,6 +1,7 @@
 package com.syntetika.shader_tv
 
 import android.hardware.usb.UsbManager
+import android.os.PowerManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -8,6 +9,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private lateinit var midiPlugin: MidiPlugin
     private lateinit var audioEngine: AudioEngine
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -55,7 +57,48 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+        // Wake Lock - Screensaver Mode (Default ON)
+        acquireWakeLock()
+
+        // Wake Lock control channel
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.syntetika.shader_tv/wakelock")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "acquire" -> {
+                        acquireWakeLock()
+                        result.success(true)
+                    }
+                    "release" -> {
+                        releaseWakeLock()
+                        result.success(true)
+                    }
+                    "isEnabled" -> {
+                        result.success(wakeLock?.isHeld == true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
         handleUsbIntent(intent)
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock == null) {
+            val powerManager = getSystemService(POWER_SERVICE) as PowerManager
+            wakeLock = powerManager.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE,
+                "ShaderTV:ScreenSaverLock"
+            )
+        }
+        wakeLock?.acquire()
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let {
+            if (it.isHeld) {
+                it.release()
+            }
+        }
     }
 
     override fun onNewIntent(intent: android.content.Intent) {

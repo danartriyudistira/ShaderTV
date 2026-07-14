@@ -4,16 +4,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../connectivity/midi/midi_source.dart';
 import '../../state/slider_state.dart';
 
-String _noteDividerLabel(int div) {
-  switch (div) {
-    case 1: return '1/4';
-    case 2: return '1/8';
-    case 4: return '1/16';
-    case 8: return '1/32';
-    default: return '1/4';
-  }
-}
-
 const _instrumentNames = [
   'Saw Lead',
   'Square',
@@ -28,12 +18,21 @@ const _instrumentNames = [
   'Gamelan',
 ];
 
+String _noteDividerLabel(int div) {
+  switch (div) {
+    case 1: return '1/4';
+    case 2: return '1/8';
+    case 4: return '1/16';
+    case 8: return '1/32';
+    default: return '1/4';
+  }
+}
+
 class StatusOverlay extends ConsumerStatefulWidget {
   final Future<List<Map<String, dynamic>>> Function() onListDevices;
   final Future<bool> Function(int deviceId) onConnectDevice;
   final MidiSource? midiSource;
   final VoidCallback? onCloseOverlay;
-  final VoidCallback? onResetAudio;
   final void Function(int program)? onSetProgram;
 
   const StatusOverlay({
@@ -42,7 +41,6 @@ class StatusOverlay extends ConsumerStatefulWidget {
     required this.onConnectDevice,
     this.midiSource,
     this.onCloseOverlay,
-    this.onResetAudio,
     this.onSetProgram,
   });
 
@@ -54,12 +52,16 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
   bool expanded = false;
   List<Map<String, dynamic>>? devices;
   bool loading = false;
-  int selectedIndex = 0;
   bool _toggling = false;
   String _diagnosticError = '';
-  int _focusIndex = 0; // 0=midi-status, 1=channel, 2=instr, 3=bpm, 4=note, 5=close, 6=reset
 
-  int get _deviceCount => 1 + (devices?.length ?? 0);
+  // Collapsed view focus index (0-7)
+  int _focusIndex = 0;
+
+  // Expanded view state - only MIDI DEVICE list
+  int _deviceItemIndex = 0;
+
+  int _getDeviceCount() => devices?.length ?? 0;
 
   Future<void> toggleDeviceList() async {
     if (_toggling) return;
@@ -77,7 +79,7 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
       setState(() {
         devices = d;
         expanded = true;
-        selectedIndex = 0;
+        _deviceItemIndex = 0;
         loading = false;
         _toggling = false;
         _diagnosticError = widget.midiSource?.lastError ?? '';
@@ -92,14 +94,12 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
   }
 
   Future<void> connect(int deviceId) async {
-    ref.read(randomGenEnabledProvider.notifier).state = false;
     setState(() => loading = true);
     try {
       await widget.onConnectDevice(deviceId);
     } catch (_) {}
     if (!mounted) return;
     setState(() => loading = false);
-    // Keep device list open briefly to show green indicator
     Future.delayed(const Duration(milliseconds: 500), () {
       if (mounted) closeDeviceList();
     });
@@ -111,23 +111,66 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
     closeDeviceList();
   }
 
+  void _changeMidiChIn(int delta) {
+    final ch = ref.read(midiChannelProvider);
+    int next = ch + delta;
+    if (next < -1) next = 15;
+    if (next > 15) next = -1;
+    ref.read(midiChannelProvider.notifier).state = next;
+  }
+
+  void _changeMidiChOut(int delta) {
+    final ch = ref.read(midiOutChannelProvider);
+    int next = ch + delta;
+    if (next < -1) next = 15;
+    if (next > 15) next = -1;
+    ref.read(midiOutChannelProvider.notifier).state = next;
+  }
+
+  void _changeInstr(int delta) {
+    final pg = ref.read(midiProgramProvider);
+    int next = pg + delta;
+    if (next < 0) next = _instrumentNames.length - 1;
+    if (next >= _instrumentNames.length) next = 0;
+    ref.read(midiProgramProvider.notifier).state = next;
+  }
+
+  void _changeBpm(int delta) {
+    final bpm = ref.read(bpmProvider);
+    final next = bpm > 0 ? (bpm + delta * 5.0) : 120.0;
+    ref.read(bpmProvider.notifier).state = next.clamp(40.0, 240.0);
+  }
+
+  void _changeNoteDivider(int delta) {
+    final cur = ref.read(noteDividerProvider);
+    final values = [1, 2, 4, 8];
+    final idx = values.indexOf(cur);
+    int next = idx + delta;
+    if (next < 0) next = values.length - 1;
+    if (next >= values.length) next = 0;
+    ref.read(noteDividerProvider.notifier).state = values[next];
+  }
+
   KeyEventResult handleKeyEvent(KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
 
+    // Expanded mode - MIDI DEVICE list navigation only
     if (expanded && devices != null) {
       switch (event.logicalKey) {
-        case LogicalKeyboardKey.arrowDown:
-          setState(() => selectedIndex = (selectedIndex + 1) % _deviceCount);
-          return KeyEventResult.handled;
         case LogicalKeyboardKey.arrowUp:
-          setState(() => selectedIndex = (selectedIndex - 1 + _deviceCount) % _deviceCount);
+          if (_getDeviceCount() > 0) {
+            setState(() => _deviceItemIndex = (_deviceItemIndex - 1 + _getDeviceCount()) % _getDeviceCount());
+          }
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.arrowDown:
+          if (_getDeviceCount() > 0) {
+            setState(() => _deviceItemIndex = (_deviceItemIndex + 1) % _getDeviceCount());
+          }
           return KeyEventResult.handled;
         case LogicalKeyboardKey.enter:
         case LogicalKeyboardKey.select:
-          if (selectedIndex == 0) {
-            _toggleRndGen();
-          } else {
-            final id = devices![selectedIndex - 1]['id'] as int?;
+          if (_deviceItemIndex < _getDeviceCount()) {
+            final id = devices![_deviceItemIndex]['id'] as int?;
             if (id != null) connect(id);
           }
           return KeyEventResult.handled;
@@ -140,58 +183,50 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
       }
     }
 
+    // Collapsed mode - main menu navigation (0-7)
     if (!expanded) {
       switch (event.logicalKey) {
         case LogicalKeyboardKey.arrowUp:
-          setState(() => _focusIndex = _focusIndex > 0 ? _focusIndex - 1 : 6);
+          setState(() => _focusIndex = _focusIndex > 0 ? _focusIndex - 1 : 7);
           return KeyEventResult.handled;
         case LogicalKeyboardKey.arrowDown:
-          setState(() => _focusIndex = _focusIndex < 6 ? _focusIndex + 1 : 0);
+          setState(() => _focusIndex = _focusIndex < 7 ? _focusIndex + 1 : 0);
           return KeyEventResult.handled;
         case LogicalKeyboardKey.arrowLeft:
-          if (_focusIndex == 1) {
-            final ch = ref.read(midiChannelProvider);
-            ref.read(midiChannelProvider.notifier).state = ch > -1 ? ch - 1 : 15;
-          } else if (_focusIndex == 2) {
-            final pg = ref.read(midiProgramProvider);
-            ref.read(midiProgramProvider.notifier).state = pg > 0 ? pg - 1 : _instrumentNames.length - 1;
+          if (_focusIndex == 2) {
+            _changeMidiChIn(-1);
           } else if (_focusIndex == 3) {
-            final bpm = ref.read(bpmProvider);
-            final next = bpm > 0 ? (bpm - 5.0) : 120.0;
-            ref.read(bpmProvider.notifier).state = next.clamp(40.0, 240.0);
+            _changeMidiChOut(-1);
           } else if (_focusIndex == 4) {
-            final cur = ref.read(noteDividerProvider);
-            final values = [1, 2, 4, 8];
-            final idx = values.indexOf(cur);
-            ref.read(noteDividerProvider.notifier).state = idx > 0 ? values[idx - 1] : values.last;
+            _changeInstr(-1);
+          } else if (_focusIndex == 5) {
+            _changeBpm(-1);
+          } else if (_focusIndex == 6) {
+            _changeNoteDivider(-1);
           }
           return KeyEventResult.handled;
         case LogicalKeyboardKey.arrowRight:
-          if (_focusIndex == 1) {
-            final ch = ref.read(midiChannelProvider);
-            ref.read(midiChannelProvider.notifier).state = ch < 15 ? ch + 1 : -1;
-          } else if (_focusIndex == 2) {
-            final pg = ref.read(midiProgramProvider);
-            ref.read(midiProgramProvider.notifier).state = pg < _instrumentNames.length - 1 ? pg + 1 : 0;
+          if (_focusIndex == 2) {
+            _changeMidiChIn(1);
           } else if (_focusIndex == 3) {
-            final bpm = ref.read(bpmProvider);
-            final next = bpm > 0 ? (bpm + 5.0) : 125.0;
-            ref.read(bpmProvider.notifier).state = next.clamp(40.0, 240.0);
+            _changeMidiChOut(1);
           } else if (_focusIndex == 4) {
-            final cur = ref.read(noteDividerProvider);
-            final values = [1, 2, 4, 8];
-            final idx = values.indexOf(cur);
-            ref.read(noteDividerProvider.notifier).state = idx < values.length - 1 ? values[idx + 1] : values.first;
+            _changeInstr(1);
+          } else if (_focusIndex == 5) {
+            _changeBpm(1);
+          } else if (_focusIndex == 6) {
+            _changeNoteDivider(1);
           }
           return KeyEventResult.handled;
         case LogicalKeyboardKey.enter:
         case LogicalKeyboardKey.select:
-          if (_focusIndex == 5) {
-            widget.onCloseOverlay?.call();
-          } else if (_focusIndex == 6) {
-            widget.onResetAudio?.call();
-          } else {
+        case LogicalKeyboardKey.space:
+          if (_focusIndex == 0) {
+            _toggleRndGen();
+          } else if (_focusIndex == 1) {
             toggleDeviceList();
+          } else if (_focusIndex == 7) {
+            widget.onCloseOverlay?.call();
           }
           return KeyEventResult.handled;
         default:
@@ -223,6 +258,7 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
     final cc7 = ref.watch(cc7Provider);
     final cc8 = ref.watch(cc8Provider);
     final rndGenOn = ref.watch(randomGenEnabledProvider);
+    final midiOutCh = ref.watch(midiOutChannelProvider);
 
     final oscActive = lastOscRx != null &&
         DateTime.now().difference(lastOscRx).inMilliseconds < 1500;
@@ -234,14 +270,83 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
     Color focusColor(int idx) =>
         !expanded && _focusIndex == idx ? Colors.cyan : Colors.white38;
 
+    Widget buildRow({
+      required String label,
+      required String value,
+      required int focusIdx,
+      required VoidCallback onTap,
+      bool selected = false,
+    }) {
+      return GestureDetector(
+        onTap: onTap,
+        child: Container(
+          decoration: BoxDecoration(
+            color: !expanded && _focusIndex == focusIdx
+                ? Colors.cyan.withValues(alpha: 0.25)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '◀',
+                style: TextStyle(
+                  color: focusColor(focusIdx),
+                  fontSize: 13,
+                  fontFamily: 'monospace',
+                ),
+              ),
+              const SizedBox(width: 6),
+              SizedBox(
+                width: 110,
+                child: Text(
+                  label,
+                  style: const TextStyle(
+                    color: Colors.white54,
+                    fontSize: 13,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+              ),
+              Text(
+                value,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 14,
+                  fontFamily: 'monospace',
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '▶',
+                style: TextStyle(
+                  color: focusColor(focusIdx),
+                  fontSize: 13,
+                  fontFamily: 'monospace',
+                ),
+              ),
+              if (selected)
+                const Padding(
+                  padding: EdgeInsets.only(left: 6),
+                  child: Icon(Icons.check_circle, color: Colors.green, size: 12),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return Positioned(
-      left: 24,
-      bottom: 24,
+      left: 16,
+      bottom: 16,
       child: Container(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
           color: Colors.black.withValues(alpha: 0.85),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(10),
           border: Border.all(
             color: menuOpen ? Colors.cyan.withValues(alpha: 0.6) : Colors.white12,
           ),
@@ -256,9 +361,9 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
               active: oscListening,
               rxActive: oscActive,
             ),
-            // MIDI status row (focus 0)
+            // 0: RND GEN (focus 0)
             GestureDetector(
-              onTap: toggleDeviceList,
+              onTap: _toggleRndGen,
               child: Container(
                 decoration: BoxDecoration(
                   color: !expanded && _focusIndex == 0
@@ -271,8 +376,53 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Container(
-                      width: 12,
-                      height: 12,
+                      width: 10,
+                      height: 10,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: rndGenOn ? Colors.green : Colors.white24,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      'RND GEN',
+                      style: TextStyle(
+                        color: Colors.white54,
+                        fontSize: 13,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      rndGenOn ? 'ON' : 'OFF',
+                      style: TextStyle(
+                        color: rndGenOn ? Colors.greenAccent : Colors.white38,
+                        fontSize: 13,
+                        fontFamily: 'monospace',
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            // 1: MIDI status (focus 1)
+            GestureDetector(
+              onTap: toggleDeviceList,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: !expanded && _focusIndex == 1
+                      ? Colors.cyan.withValues(alpha: 0.25)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 10,
+                      height: 10,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: (midiActive || rndGenOn)
@@ -284,22 +434,20 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      rndGenOn
-                          ? 'MIDI  RND GEN'
-                          : (midiConnected ? 'MIDI  $midiDeviceName' : 'MIDI'),
+                      midiConnected ? 'MIDI  $midiDeviceName' : 'MIDI',
                       style: const TextStyle(
                         color: Colors.white54,
-                        fontSize: 16,
+                        fontSize: 13,
                         fontFamily: 'monospace',
                       ),
                     ),
                     const SizedBox(width: 6),
                     Icon(
                       expanded ? Icons.expand_less : Icons.expand_more,
-                      color: !expanded && _focusIndex == 0
+                      color: !expanded && _focusIndex == 1
                           ? Colors.cyan
                           : Colors.white38,
-                      size: 18,
+                      size: 16,
                     ),
                   ],
                 ),
@@ -318,7 +466,7 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
                   ),
                 ),
               ),
-            // Device list
+            // Expanded device list (4 sections)
             if (menuOpen && !loading)
               Container(
                 margin: const EdgeInsets.only(left: 12, top: 6),
@@ -331,24 +479,29 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    // RND GEN virtual device
-                    _DeviceItem(
-                      name: 'RND GEN',
-                      isConnected: rndGenOn,
-                      isSelected: selectedIndex == 0,
-                      onTap: _toggleRndGen,
+                    // MIDI DEVICE list only
+                    const Padding(
+                      padding: EdgeInsets.only(top: 4, bottom: 2),
+                      child: Text(
+                        'MIDI DEVICE',
+                        style: TextStyle(color: Colors.cyan, fontSize: 11, fontFamily: 'monospace', fontWeight: FontWeight.bold),
+                      ),
                     ),
-                    // Real USB devices
-                    for (int i = 0; i < (devices?.length ?? 0); i++)
+                    for (int i = 0; i < _getDeviceCount(); i++)
                       _DeviceItem(
                         name: devices![i]['name'] as String? ?? 'Unknown',
                         isConnected: midiConnected && (devices![i]['id'] as int?) == midiDeviceId,
-                        isSelected: selectedIndex == i + 1,
+                        isSelected: _deviceItemIndex == i,
                         onTap: devices![i]['id'] != null
                             ? () => connect(devices![i]['id'] as int)
                             : null,
                       ),
-                    if (devices != null && devices!.isEmpty && _diagnosticError.isNotEmpty)
+                    if (_getDeviceCount() == 0)
+                      const Padding(
+                        padding: EdgeInsets.only(left: 12, top: 2),
+                        child: Text('No devices', style: TextStyle(color: Colors.white38, fontSize: 11, fontFamily: 'monospace')),
+                      ),
+                    if (_diagnosticError.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(top: 3, left: 6),
                         child: Text(
@@ -363,233 +516,49 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
                   ],
                 ),
               ),
-            // MIDI CH row
-            GestureDetector(
+            const SizedBox(height: 2),
+            // 2: MIDI CH IN (collapsed)
+            buildRow(
+              label: 'MIDI CH IN',
+              value: midiCh == -1 ? 'ANY' : (midiCh + 1).toString().padLeft(2, '0'),
+              focusIdx: 2,
               onTap: toggleDeviceList,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: !expanded && _focusIndex == 1
-                      ? Colors.cyan.withValues(alpha: 0.25)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 8),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Text(
-                      'MIDI CH',
-                      style: TextStyle(
-                        color: Colors.white54,
-                        fontSize: 14,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '◀',
-                      style: TextStyle(
-                        color: focusColor(1),
-                        fontSize: 14,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      midiCh == -1 ? 'ANY' : (midiCh + 1).toString().padLeft(2, '0'),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        fontFamily: 'monospace',
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '▶',
-                      style: TextStyle(
-                        color: focusColor(1),
-                        fontSize: 14,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
             ),
-            // INSTR row
-            GestureDetector(
+            // 3: MIDI CH OUT (collapsed)
+            buildRow(
+              label: 'MIDI CH OUT',
+              value: midiOutCh == -1 ? 'ANY' : (midiOutCh + 1).toString().padLeft(2, '0'),
+              focusIdx: 3,
               onTap: toggleDeviceList,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: !expanded && _focusIndex == 2
-                      ? Colors.cyan.withValues(alpha: 0.25)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 8),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Text(
-                      'INSTR',
-                      style: TextStyle(
-                        color: Colors.white54,
-                        fontSize: 14,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '◀',
-                      style: TextStyle(
-                        color: focusColor(2),
-                        fontSize: 14,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      midiPg >= 0 && midiPg < _instrumentNames.length
-                          ? _instrumentNames[midiPg]
-                          : '---',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        fontFamily: 'monospace',
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '▶',
-                      style: TextStyle(
-                        color: focusColor(2),
-                        fontSize: 14,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
             ),
-            // BPM row
-            GestureDetector(
+            // 4: INSTR (collapsed)
+            buildRow(
+              label: 'INSTR',
+              value: midiPg >= 0 && midiPg < _instrumentNames.length ? _instrumentNames[midiPg] : '---',
+              focusIdx: 4,
               onTap: toggleDeviceList,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: !expanded && _focusIndex == 3
-                      ? Colors.cyan.withValues(alpha: 0.25)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 8),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Text(
-                      'BPM',
-                      style: TextStyle(
-                        color: Colors.white54,
-                        fontSize: 14,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '◀',
-                      style: TextStyle(
-                        color: focusColor(3),
-                        fontSize: 14,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      ref.watch(bpmProvider) > 0
-                          ? ref.watch(bpmProvider).toInt().toString()
-                          : '120',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        fontFamily: 'monospace',
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '▶',
-                      style: TextStyle(
-                        color: focusColor(3),
-                        fontSize: 14,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
             ),
-            // NOTE row
-            GestureDetector(
+            // 5: BPM (collapsed)
+            buildRow(
+              label: 'BPM',
+              value: ref.watch(bpmProvider) > 0 ? ref.watch(bpmProvider).toInt().toString() : '120',
+              focusIdx: 5,
               onTap: toggleDeviceList,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: !expanded && _focusIndex == 4
-                      ? Colors.cyan.withValues(alpha: 0.25)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 8),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Text(
-                      'NOTE',
-                      style: TextStyle(
-                        color: Colors.white54,
-                        fontSize: 14,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '◀',
-                      style: TextStyle(
-                        color: focusColor(4),
-                        fontSize: 14,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      _noteDividerLabel(ref.watch(noteDividerProvider)),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        fontFamily: 'monospace',
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '▶',
-                      style: TextStyle(
-                        color: focusColor(4),
-                        fontSize: 14,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
             ),
-            const SizedBox(height: 4),
-            // Close button
+            // 6: NOTE (collapsed)
+            buildRow(
+              label: 'NOTE',
+              value: _noteDividerLabel(ref.watch(noteDividerProvider)),
+              focusIdx: 6,
+              onTap: toggleDeviceList,
+            ),
+            const SizedBox(height: 2),
+            // 7: Close Menu
             GestureDetector(
               onTap: widget.onCloseOverlay,
               child: Container(
                 decoration: BoxDecoration(
-                  color: !expanded && _focusIndex == 5
+                  color: !expanded && _focusIndex == 7
                       ? Colors.cyan.withValues(alpha: 0.25)
                       : Colors.transparent,
                   borderRadius: BorderRadius.circular(4),
@@ -598,36 +567,14 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
                 child: Text(
                   '[X]  Close Menu',
                   style: TextStyle(
-                    color: focusColor(5),
-                    fontSize: 14,
+                    color: focusColor(7),
+                    fontSize: 13,
                     fontFamily: 'monospace',
                   ),
                 ),
               ),
             ),
-            const SizedBox(height: 3),
-            // Reset Audio button
-            GestureDetector(
-              onTap: widget.onResetAudio,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: !expanded && _focusIndex == 6
-                      ? Colors.cyan.withValues(alpha: 0.25)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 8),
-                child: Text(
-                  '[R]  Reset Audio',
-                  style: TextStyle(
-                    color: focusColor(6),
-                    fontSize: 14,
-                    fontFamily: 'monospace',
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 2),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
               decoration: BoxDecoration(
@@ -639,18 +586,18 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
                 '/cc1  /cc2  /cc3  /cc4',
                 style: TextStyle(
                   color: Colors.cyanAccent,
-                  fontSize: 15,
+                  fontSize: 14,
                   fontFamily: 'monospace',
                   fontWeight: FontWeight.bold,
                 ),
               ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 4),
             _ParamBar(label: 'cc1  Speed', value: cc1),
             _ParamBar(label: 'cc2  Grid', value: cc2),
             _ParamBar(label: 'cc3  Lines', value: cc3),
             _ParamBar(label: 'cc4  Distort', value: cc4),
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
               decoration: BoxDecoration(
@@ -662,15 +609,15 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
                 'FX  EFFECTS',
                 style: TextStyle(
                   color: Colors.orangeAccent,
-                  fontSize: 14,
+                  fontSize: 13,
                   fontFamily: 'monospace',
                   fontWeight: FontWeight.bold,
                 ),
               ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
             _ParamBar(label: 'FX1  Invert', value: cc5),
-            _ParamBar(label: 'FX2  RGB/Glitch', value: cc6),
+            _ParamBar(label: 'FX2  GLITCH', value: cc6),
             _ParamBar(label: 'FX3  Mirror', value: cc7),
             _ParamBar(label: 'FX4  Color', value: cc8),
           ],
@@ -706,24 +653,24 @@ class _DeviceItem extends StatelessWidget {
           color: bgColor,
           borderRadius: BorderRadius.circular(4),
         ),
-        padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 8),
+        padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 6),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (isConnected)
               const Padding(
-                padding: EdgeInsets.only(right: 6),
-                child: Icon(Icons.check_circle, color: Colors.green, size: 14),
+                padding: EdgeInsets.only(right: 4),
+                child: Icon(Icons.check_circle, color: Colors.green, size: 12),
               ),
             Container(
-              width: 6,
-              height: 6,
+              width: 5,
+              height: 5,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 color: isSelected ? Colors.cyan : Colors.transparent,
               ),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 4),
             Text(
               name,
               style: TextStyle(
@@ -732,7 +679,7 @@ class _DeviceItem extends StatelessWidget {
                     : isSelected
                         ? Colors.white
                         : Colors.white70,
-                fontSize: 14,
+                fontSize: 12,
                 fontFamily: 'monospace',
               ),
             ),
@@ -757,13 +704,13 @@ class _StatusRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 3),
+      padding: const EdgeInsets.only(bottom: 2),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 12,
-            height: 12,
+            width: 10,
+            height: 10,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: rxActive
@@ -773,12 +720,12 @@ class _StatusRow extends StatelessWidget {
                       : Colors.white24,
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           Text(
             label,
             style: const TextStyle(
               color: Colors.white54,
-              fontSize: 16,
+              fontSize: 14,
               fontFamily: 'monospace',
             ),
           ),
@@ -797,26 +744,26 @@ class _ParamBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.only(bottom: 3),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           SizedBox(
-            width: 120,
+            width: 90,
             child: Text(
               label,
               style: const TextStyle(
                 color: Colors.white54,
-                fontSize: 13,
+                fontSize: 11,
                 fontFamily: 'monospace',
               ),
             ),
           ),
           Container(
-            width: 140,
-            height: 8,
+            width: 100,
+            height: 6,
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(4),
+              borderRadius: BorderRadius.circular(3),
               color: Colors.white12,
             ),
             child: FractionallySizedBox(
@@ -824,20 +771,20 @@ class _ParamBar extends StatelessWidget {
               widthFactor: value.clamp(0.0, 1.0),
               child: Container(
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(4),
+                  borderRadius: BorderRadius.circular(3),
                   color: Colors.cyan.withValues(alpha: 0.8),
                 ),
               ),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           SizedBox(
-            width: 45,
+            width: 35,
             child: Text(
               value.toStringAsFixed(2),
               style: const TextStyle(
                 color: Colors.white38,
-                fontSize: 12,
+                fontSize: 11,
                 fontFamily: 'monospace',
               ),
             ),

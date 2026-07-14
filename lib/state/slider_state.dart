@@ -27,3 +27,7 @@ final midiChannelProvider = StateProvider<int>((ref) => -1);
 final midiProgramProvider = StateProvider<int>((ref) => 3); // Sine Pad
 final randomGenEnabledProvider = StateProvider<bool>((ref) => true);
 final noteDividerProvider = StateProvider<int>((ref) => 4); // 1/16
+
+// MIDI Output
+final midiOutEnabledProvider = StateProvider<bool>((ref) => true);
+final midiOutChannelProvider = StateProvider<int>((ref) => -1); // -1=ANY, 0-15

@@ -23,6 +23,7 @@ class MidiPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private var usbConnection: UsbDeviceConnection? = null
     private var usbInterface: UsbInterface? = null
     private var inEndpoint: UsbEndpoint? = null
+    private var outEndpoint: UsbEndpoint? = null
     private var readThread: Thread? = null
     private var running = false
     private val handler = Handler(Looper.getMainLooper())
@@ -145,6 +146,32 @@ class MidiPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             "isConnected" -> {
                 result.success(usbDevice != null && usbConnection != null)
             }
+            "sendNoteOn" -> {
+                val channel = call.argument<Int>("channel") ?: 0
+                val note = call.argument<Int>("note") ?: 0
+                val velocity = call.argument<Int>("velocity") ?: 0
+                sendMidiMessage(0x90 or channel, note, velocity)
+                result.success(true)
+            }
+            "sendNoteOff" -> {
+                val channel = call.argument<Int>("channel") ?: 0
+                val note = call.argument<Int>("note") ?: 0
+                sendMidiMessage(0x80 or channel, note, 0)
+                result.success(true)
+            }
+            "sendCC" -> {
+                val channel = call.argument<Int>("channel") ?: 0
+                val cc = call.argument<Int>("cc") ?: 0
+                val value = call.argument<Int>("value") ?: 0
+                sendMidiMessage(0xB0 or channel, cc, value)
+                result.success(true)
+            }
+            "sendProgramChange" -> {
+                val channel = call.argument<Int>("channel") ?: 0
+                val program = call.argument<Int>("program") ?: 0
+                sendMidiMessage(0xC0 or channel, program, 0)
+                result.success(true)
+            }
             else -> result.notImplemented()
         }
     }
@@ -216,6 +243,7 @@ class MidiPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             usbConnection = conn
             usbInterface = foundInterface
             inEndpoint = foundEndpoint
+            outEndpoint = foundOutEndpoint
 
             startReading()
 
@@ -295,6 +323,34 @@ class MidiPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         readThread?.start()
     }
 
+    private fun sendMidiMessage(status: Int, data1: Int, data2: Int) {
+        val conn = usbConnection ?: return
+        val ep = outEndpoint ?: return
+
+        // USB MIDI: 4-byte packet [CIN, MIDI_0, MIDI_1, MIDI_2]
+        val cin = when (status and 0xF0) {
+            0x80 -> 0x8  // Note Off
+            0x90 -> 0x9  // Note On
+            0xA0 -> 0xA  // Poly Aftertouch
+            0xB0 -> 0xB  // Control Change
+            0xC0 -> 0xC  // Program Change
+            0xD0 -> 0xD  // Channel Pressure
+            0xE0 -> 0xE  // Pitch Bend
+            else -> 0xF   // System
+        }
+
+        val packet = byteArrayOf(
+            cin.toByte(),
+            (status and 0xFF).toByte(),
+            (data1 and 0xFF).toByte(),
+            (data2 and 0xFF).toByte()
+        )
+
+        try {
+            conn.bulkTransfer(ep, packet, packet.size, 100)
+        } catch (_: Exception) {}
+    }
+
     private fun disconnectDevice() {
         running = false
         try {
@@ -309,6 +365,7 @@ class MidiPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         usbConnection = null
         usbInterface = null
         inEndpoint = null
+        outEndpoint = null
         usbDevice = null
     }
 

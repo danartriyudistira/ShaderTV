@@ -38,6 +38,7 @@ class _ShaderScreenState extends ConsumerState<ShaderScreen>
   final Stopwatch _stopwatch = Stopwatch();
   InputRouter? _router;
   final AudioEngine _audioEngine = AudioEngine();
+  static const _wakeLockChannel = MethodChannel('com.syntetika.shader_tv/wakelock');
   bool _showStatus = true;
   int _midiChannel = 0;
   int _midiProgram = 0;
@@ -57,13 +58,26 @@ class _ShaderScreenState extends ConsumerState<ShaderScreen>
     _loadShader('assets/shaders/default.frag');
     _initInputs();
     _audioEngine.start();
+    _wakeLockChannel.invokeMethod('acquire');
 
     _randomGen.onNote = (pitch, velocity) {
       _addTrigger(pitch / 127.0, velocity / 127.0);
       _audioEngine.noteOn(0, pitch, velocity);
+
+      // MIDI Output
+      if (ref.read(midiOutEnabledProvider)) {
+        final midiOutCh = ref.read(midiOutChannelProvider);
+        _router?.midi.sendNoteOn(midiOutCh < 0 ? 0 : midiOutCh, pitch, velocity);
+      }
     };
     _randomGen.onNoteOff = (pitch) {
       _audioEngine.noteOff(0, pitch);
+
+      // MIDI Output
+      if (ref.read(midiOutEnabledProvider)) {
+        final midiOutCh = ref.read(midiOutChannelProvider);
+        _router?.midi.sendNoteOff(midiOutCh < 0 ? 0 : midiOutCh, pitch);
+      }
     };
   }
 
@@ -75,6 +89,7 @@ class _ShaderScreenState extends ConsumerState<ShaderScreen>
     _router?.dispose();
     _audioEngine.dispose();
     _loader.clear();
+    _wakeLockChannel.invokeMethod('release');
     super.dispose();
   }
 
@@ -287,9 +302,6 @@ class _ShaderScreenState extends ConsumerState<ShaderScreen>
           case LogicalKeyboardKey.select:
           case LogicalKeyboardKey.space:
             setState(() => _showStatus = !_showStatus);
-            return KeyEventResult.handled;
-          case LogicalKeyboardKey.f12:
-            _audioEngine.reset();
             return KeyEventResult.handled;
           default:
             return KeyEventResult.ignored;

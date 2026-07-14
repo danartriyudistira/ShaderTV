@@ -1,6 +1,6 @@
 // Common effects library for ShaderTV
 // cc5: Invert + Flicker Speed
-// cc6: RGB Shift + Glitch + Speed
+// cc6: Block Glitch (ISF-inspired)
 // cc7: Mirror Variable
 // cc8: Combined Color Effects
 
@@ -8,6 +8,19 @@ vec3 hsv2rgb(vec3 c) {
   vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
   vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
   return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+}
+
+vec3 rgb2hsv(vec3 c) {
+  vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+  vec4 p = c.g < c.b ? vec4(c.bg, K.wz) : vec4(c.gb, K.xy);
+  vec4 q = c.r < p.x ? vec4(p.xyw, c.r) : vec4(c.r, p.yzx);
+  float d = q.x - min(q.w, q.y);
+  float e = 1.0e-10;
+  return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+
+float brightness(vec3 c) {
+  return (c.r + c.g + c.b) / 3.0;
 }
 
 vec3 applyInvert(vec3 col, float amount, float time) {
@@ -25,47 +38,54 @@ vec3 applyInvert(vec3 col, float amount, float time) {
   return mix(col, inverted, invertStrength * flicker);
 }
 
-vec3 applyRGBShift(vec3 col, vec2 uv, float amount, float time) {
-  // amount 0-0.33: rgb shift strength
-  float shiftAmount = clamp(amount * 3.0, 0.0, 1.0) * 0.02;
-  float offset = sin(time * 2.0) * shiftAmount;
-
-  // Simple chromatic aberration simulation
-  vec3 shifted;
-  shifted.r = col.r;
-  shifted.g = col.g;
-  shifted.b = col.b;
-
-  // Shift based on UV position
-  float d = length(uv - 0.5);
-  shifted.r = mix(col.r, col.r + offset * d, 1.0);
-  shifted.b = mix(col.b, col.b - offset * d, 1.0);
-
-  return shifted;
-}
-
-vec3 applyGlitch(vec3 col, vec2 uv, float amount, float time) {
-  // amount 0.33-0.66: glitch intensity (after rgb shift)
-  float intensity = clamp((amount - 0.33) * 3.0, 0.0, 1.0);
-
+vec3 applyBlockGlitch(vec3 col, vec2 uv, float amount, float time) {
+  // cc6 0-0.1: OFF
+  // cc6 0.1-1.0: ramps up glitch intensity
+  float intensity = smoothstep(0.1, 1.0, amount);
   if (intensity < 0.01) return col;
 
-  // Horizontal glitch bars
-  float glitchLine = step(0.98 - intensity * 0.3, fract(uv.y * 20.0 + time * 5.0));
-  float glitchOffset = glitchLine * intensity * 0.1;
+  // Derived ISF glitch params from single intensity
+  float width    = 0.0125 + intensity * 0.25;   // block width fraction
+  float height   = intensity * 0.125;           // block height fraction
+  float x_shift  = intensity * 0.5;             // horizontal shift
+  float y_wobble = intensity * 0.25;            // row wobble
+  float seed     = 0.881;                       // fixed
+  float gain_level = 0.75;                      // fixed
+  float hue_shift  = -0.1;                      // fixed
+  float colorize   = 0.0;                       // disabled per request
+  float gain_seed  = 0.2819;                    // fixed
+  vec2 RENDERSIZE = vec2(1920.0, 1080.0);       // fallback only (width never 0)
 
-  // Random displacement
-  float r = fract(sin(dot(vec2(floor(uv.y * 50.0), 0.0), vec2(12.9898, 78.233))) * 43758.5453);
-  if (r > 1.0 - intensity * 0.3) {
-    glitchOffset += (r - 0.5) * intensity * 0.2;
+  vec2 c = uv;
+  float _width = (width == 0.0) ? 1.0 / RENDERSIZE.x : width;
+  float _height = (height == 0.0) ? 1.0 / RENDERSIZE.y : height;
+
+  float mod_x = _width * floor(mod(x_shift + c.x, 1.0) / _width);
+  float y_seed = y_wobble * (sin(18.137 * mod_x + seed + 0.97) + cos(11.347 * mod_x + seed + 0.19) + 1.0) / 2.0;
+  float row_hash = fract(sin(dot(seed + vec2(y_seed + mod_x, _height * ceil(c.y / _height)), vec2(12.9898, 78.233))) * 43758.5453);
+  float row_width = row_hash * _width;
+  c.x = row_width * floor(c.x / row_width);
+
+  // We don't have an input texture to sample, so apply per-block modulation to col
+  vec3 out_color = col;
+
+  if (colorize > 0.0) {
+    vec3 mod_color = brightness(out_color) * vec3(1.0, 0.0, 0.0); // color1 = red
+    out_color = mix(out_color, mod_color, colorize);
   }
 
-  // Apply glitch (sample at displaced position)
-  vec3 glitched = col;
-  glitched.r = mix(col.r, glitched.r + glitchOffset, intensity);
-  glitched.g = mix(col.g, glitched.g - glitchOffset * 0.5, intensity);
+  if (gain_level > 0.0) {
+    float gain_rand = fract(sin(dot(gain_seed + vec2(_width * floor(c.x / _width), _height * ceil(c.y / _height)), vec2(12.9898, 78.233))) * 43758.5453);
+    vec3 mod_color = out_color;
+    mod_color.rgb = rgb2hsv(mod_color.rgb);
+    mod_color.g += (gain_rand * gain_level);
+    mod_color.b += (gain_rand * gain_level);
+    mod_color.r += (gain_rand * hue_shift);
+    mod_color.rgb = hsv2rgb(mod_color.rgb);
+    out_color = mix(out_color, mod_color, gain_rand);
+  }
 
-  return glitched;
+  return out_color;
 }
 
 vec3 applyMirror(vec3 col, vec2 uv, float amount) {
@@ -168,8 +188,7 @@ vec3 applyAllEffects(vec3 col, vec2 uv, float cc5, float cc6, float cc7, float c
 
   // Apply effects in order
   result = applyInvert(result, cc5, time);
-  result = applyRGBShift(result, uv, cc6, time);
-  result = applyGlitch(result, uv, cc6, time);
+  result = applyBlockGlitch(result, uv, cc6, time);
   result = applyMirror(result, uv, cc7);
   result = applyColorEffects(result, cc8, time);
 

@@ -170,6 +170,45 @@ class MidiSource implements InputSource {
     } catch (_) {}
   }
 
+  // MIDI Output methods
+  Future<void> sendNoteOn(int channel, int note, int velocity) async {
+    try {
+      await _channel.invokeMethod('sendNoteOn', {
+        'channel': channel,
+        'note': note,
+        'velocity': velocity,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> sendNoteOff(int channel, int note) async {
+    try {
+      await _channel.invokeMethod('sendNoteOff', {
+        'channel': channel,
+        'note': note,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> sendCC(int channel, int cc, int value) async {
+    try {
+      await _channel.invokeMethod('sendCC', {
+        'channel': channel,
+        'cc': cc,
+        'value': value,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> sendProgramChange(int channel, int program) async {
+    try {
+      await _channel.invokeMethod('sendProgramChange', {
+        'channel': channel,
+        'program': program,
+      });
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
     stop();
