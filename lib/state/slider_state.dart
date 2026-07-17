@@ -31,3 +31,8 @@ final noteDividerProvider = StateProvider<int>((ref) => 4); // 1/16
 // MIDI Output
 final midiOutEnabledProvider = StateProvider<bool>((ref) => true);
 final midiOutChannelProvider = StateProvider<int>((ref) => -1); // -1=ANY, 0-15
+
+// Shader
+final shaderIndexProvider = StateProvider<int>((ref) => 0);
+final shaderNamesProvider = StateProvider<List<String>>((ref) => ['Default']);
+final shaderConnectedProvider = StateProvider<bool>((ref) => false);

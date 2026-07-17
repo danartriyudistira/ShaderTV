@@ -11,6 +11,13 @@ dependencies:
     sdk: flutter
   flutter_riverpod: ^2.6.1
   ffi: ^2.1.3
+  syntetika_audio:
+    path: packages/syntetika_audio
+  syntetika_connectivity:
+    path: packages/syntetika_connectivity
+  path_provider: ^2.1.5
+  syntetika_tv_common:
+    path: packages/syntetika_tv_common
 
 dev_dependencies:
   flutter_test:

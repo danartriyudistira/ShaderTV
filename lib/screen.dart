@@ -6,11 +6,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'uniforms.dart';
-import 'renderer.dart';
+import 'package:syntetika_tv_common/syntetika_tv_common.dart';
 import 'audio/audio_engine.dart';
 import 'audio/random_gen.dart';
 import 'connectivity/input_router.dart';
+import 'shaders/shader_manager.dart';
+import 'shaders/tcp_server.dart';
 import 'state/slider_state.dart';
 import 'ui/widgets/status_overlay.dart';
 
@@ -32,10 +33,10 @@ class ShaderScreen extends ConsumerStatefulWidget {
 
 class _ShaderScreenState extends ConsumerState<ShaderScreen>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  final ShaderLoader _loader = ShaderLoader();
-  ui.FragmentProgram? _program;
+  final ShaderManager _shaders = ShaderManager();
   late final Ticker _ticker;
   final Stopwatch _stopwatch = Stopwatch();
+  final TcpServer _tcpServer = TcpServer();
   InputRouter? _router;
   final AudioEngine _audioEngine = AudioEngine();
   static const _wakeLockChannel = MethodChannel('com.syntetika.shader_tv/wakelock');
@@ -55,7 +56,8 @@ class _ShaderScreenState extends ConsumerState<ShaderScreen>
     _ticker = createTicker((_) {
       if (mounted) setState(() {});
     })..start();
-    _loadShader('assets/shaders/default.frag');
+    _initShaders();
+    _initTcpServer();
     _initInputs();
     _audioEngine.start();
     _wakeLockChannel.invokeMethod('acquire');
@@ -88,7 +90,8 @@ class _ShaderScreenState extends ConsumerState<ShaderScreen>
     _randomGen.stop();
     _router?.dispose();
     _audioEngine.dispose();
-    _loader.clear();
+    _shaders.clear();
+    _tcpServer.stop();
     _wakeLockChannel.invokeMethod('release');
     super.dispose();
   }
@@ -119,12 +122,31 @@ class _ShaderScreenState extends ConsumerState<ShaderScreen>
     }
   }
 
-  Future<void> _loadShader(String path) async {
-    try {
-      _program = await _loader.load(path);
-    } catch (_) {
-      _program = null;
+  Future<void> _initShaders() async {
+    await _shaders.load(0);
+    if (mounted) {
+      ref.read(shaderNamesProvider.notifier).state = _shaders.slotNames;
+      setState(() {});
     }
+  }
+
+  void _switchShader(int index) {
+    _shaders.load(index);
+    ref.read(shaderIndexProvider.notifier).state = index;
+    setState(() {});
+  }
+
+  Future<void> _initTcpServer() async {
+    await _tcpServer.start(9120, onReceived: (name, source) {
+      if (!mounted) return;
+      _shaders.addCustomShader(name, source).then((newIndex) {
+        if (mounted) {
+          _switchShader(newIndex);
+          ref.read(shaderNamesProvider.notifier).state = _shaders.slotNames;
+          ref.read(shaderConnectedProvider.notifier).state = true;
+        }
+      });
+    });
   }
 
   void _onInput(String address, double value) {
@@ -331,7 +353,7 @@ class _ShaderScreenState extends ConsumerState<ShaderScreen>
               );
 
               return CustomPaint(
-                painter: _Painter(program: _program, uniforms: uniforms),
+                painter: _Painter(program: _shaders.program, uniforms: uniforms),
                 size: Size.infinite,
               );
             },
@@ -346,6 +368,9 @@ class _ShaderScreenState extends ConsumerState<ShaderScreen>
             midiSource: _router!.midi,
             onCloseOverlay: () => setState(() => _showStatus = false),
             onSetProgram: (p) => ref.read(midiProgramProvider.notifier).state = p,
+            shaderNames: _shaders.slotNames,
+            currentShaderIndex: _shaders.currentIndex,
+            onSwitchShader: _switchShader,
           ),
         ],
       ),

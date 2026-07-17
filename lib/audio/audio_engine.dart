@@ -1,48 +1,31 @@
 import 'package:flutter/services.dart';
+import 'package:syntetika_audio/syntetika_audio.dart';
 
-class AudioEngine {
-  static const _channel = MethodChannel('com.syntetika.shader_tv/audio');
+class AudioEngine extends AudioEngineBase {
+  AudioEngine() : super(const MethodChannel('com.syntetika.shader_tv/audio'));
 
-  bool _started = false;
-
-  bool get isStarted => _started;
-
-  Future<void> start() async {
-    try {
-      await _channel.invokeMethod('start');
-      _started = true;
-    } catch (_) {}
-  }
-
-  Future<void> stop() async {
-    try {
-      await _channel.invokeMethod('stop');
-    } catch (_) {}
-    _started = false;
-  }
-
-  void noteOn(int channel, int note, int velocity) {
-    _channel.invokeMethod('noteOn', {
-      'channel': channel,
+  void noteOn(int ch, int note, int velocity) {
+    channel.invokeMethod('noteOn', {
+      'channel': ch,
       'note': note,
       'velocity': velocity,
     });
   }
 
-  void noteOff(int channel, int note) {
-    _channel.invokeMethod('noteOff', {
-      'channel': channel,
+  void noteOff(int ch, int note) {
+    channel.invokeMethod('noteOff', {
+      'channel': ch,
       'note': note,
     });
   }
 
   void setProgram(int program) {
-    _channel.invokeMethod('setProgram', {'program': program});
+    channel.invokeMethod('setProgram', {'program': program});
   }
 
   Future<void> reset() async {
     try {
-      await _channel.invokeMethod('reset');
+      await channel.invokeMethod('reset');
     } catch (_) {}
   }
 

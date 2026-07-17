@@ -34,6 +34,9 @@ class StatusOverlay extends ConsumerStatefulWidget {
   final MidiSource? midiSource;
   final VoidCallback? onCloseOverlay;
   final void Function(int program)? onSetProgram;
+  final List<String> shaderNames;
+  final int currentShaderIndex;
+  final void Function(int index)? onSwitchShader;
 
   const StatusOverlay({
     super.key,
@@ -42,6 +45,9 @@ class StatusOverlay extends ConsumerStatefulWidget {
     this.midiSource,
     this.onCloseOverlay,
     this.onSetProgram,
+    this.shaderNames = const ['Default'],
+    this.currentShaderIndex = 0,
+    this.onSwitchShader,
   });
 
   @override
@@ -55,7 +61,7 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
   bool _toggling = false;
   String _diagnosticError = '';
 
-  // Collapsed view focus index (0-7)
+  // Collapsed view focus index (0-8)
   int _focusIndex = 0;
 
   // Expanded view state - only MIDI DEVICE list
@@ -151,6 +157,15 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
     ref.read(noteDividerProvider.notifier).state = values[next];
   }
 
+  void _switchShader(int delta) {
+    final names = widget.shaderNames;
+    final cur = widget.currentShaderIndex;
+    int next = cur + delta;
+    if (next < 0) next = names.length - 1;
+    if (next >= names.length) next = 0;
+    widget.onSwitchShader?.call(next);
+  }
+
   KeyEventResult handleKeyEvent(KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
 
@@ -183,38 +198,42 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
       }
     }
 
-    // Collapsed mode - main menu navigation (0-7)
+    // Collapsed mode - main menu navigation (0-8)
     if (!expanded) {
       switch (event.logicalKey) {
         case LogicalKeyboardKey.arrowUp:
-          setState(() => _focusIndex = _focusIndex > 0 ? _focusIndex - 1 : 7);
+          setState(() => _focusIndex = _focusIndex > 0 ? _focusIndex - 1 : 8);
           return KeyEventResult.handled;
         case LogicalKeyboardKey.arrowDown:
-          setState(() => _focusIndex = _focusIndex < 7 ? _focusIndex + 1 : 0);
+          setState(() => _focusIndex = _focusIndex < 8 ? _focusIndex + 1 : 0);
           return KeyEventResult.handled;
         case LogicalKeyboardKey.arrowLeft:
-          if (_focusIndex == 2) {
-            _changeMidiChIn(-1);
+          if (_focusIndex == 1) {
+            _switchShader(-1);
           } else if (_focusIndex == 3) {
-            _changeMidiChOut(-1);
+            _changeMidiChIn(-1);
           } else if (_focusIndex == 4) {
-            _changeInstr(-1);
+            _changeMidiChOut(-1);
           } else if (_focusIndex == 5) {
-            _changeBpm(-1);
+            _changeInstr(-1);
           } else if (_focusIndex == 6) {
+            _changeBpm(-1);
+          } else if (_focusIndex == 7) {
             _changeNoteDivider(-1);
           }
           return KeyEventResult.handled;
         case LogicalKeyboardKey.arrowRight:
-          if (_focusIndex == 2) {
-            _changeMidiChIn(1);
+          if (_focusIndex == 1) {
+            _switchShader(1);
           } else if (_focusIndex == 3) {
-            _changeMidiChOut(1);
+            _changeMidiChIn(1);
           } else if (_focusIndex == 4) {
-            _changeInstr(1);
+            _changeMidiChOut(1);
           } else if (_focusIndex == 5) {
-            _changeBpm(1);
+            _changeInstr(1);
           } else if (_focusIndex == 6) {
+            _changeBpm(1);
+          } else if (_focusIndex == 7) {
             _changeNoteDivider(1);
           }
           return KeyEventResult.handled;
@@ -223,9 +242,9 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
         case LogicalKeyboardKey.space:
           if (_focusIndex == 0) {
             _toggleRndGen();
-          } else if (_focusIndex == 1) {
+          } else if (_focusIndex == 2) {
             toggleDeviceList();
-          } else if (_focusIndex == 7) {
+          } else if (_focusIndex == 8) {
             widget.onCloseOverlay?.call();
           }
           return KeyEventResult.handled;
@@ -406,12 +425,52 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
                 ),
               ),
             ),
-            // 1: MIDI status (focus 1)
+            // 1: SHADER (focus 1)
+            GestureDetector(
+              onTap: () {},
+              child: Container(
+                decoration: BoxDecoration(
+                  color: !expanded && _focusIndex == 1
+                      ? Colors.cyan.withValues(alpha: 0.25)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.auto_awesome, color: Colors.white54, size: 14),
+                    const SizedBox(width: 8),
+                    const Text(
+                      'SHADER',
+                      style: TextStyle(
+                        color: Colors.white54,
+                        fontSize: 13,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      widget.currentShaderIndex >= 0 && widget.currentShaderIndex < widget.shaderNames.length
+                          ? widget.shaderNames[widget.currentShaderIndex]
+                          : '?',
+                      style: const TextStyle(
+                        color: Colors.cyanAccent,
+                        fontSize: 13,
+                        fontFamily: 'monospace',
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            // 2: MIDI status (focus 2)
             GestureDetector(
               onTap: toggleDeviceList,
               child: Container(
                 decoration: BoxDecoration(
-                  color: !expanded && _focusIndex == 1
+                  color: !expanded && _focusIndex == 2
                       ? Colors.cyan.withValues(alpha: 0.25)
                       : Colors.transparent,
                   borderRadius: BorderRadius.circular(4),
@@ -444,7 +503,7 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
                     const SizedBox(width: 6),
                     Icon(
                       expanded ? Icons.expand_less : Icons.expand_more,
-                      color: !expanded && _focusIndex == 1
+                      color: !expanded && _focusIndex == 2
                           ? Colors.cyan
                           : Colors.white38,
                       size: 16,
@@ -517,48 +576,48 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
                 ),
               ),
             const SizedBox(height: 2),
-            // 2: MIDI CH IN (collapsed)
+            // 3: MIDI CH IN (collapsed)
             buildRow(
               label: 'MIDI CH IN',
               value: midiCh == -1 ? 'ANY' : (midiCh + 1).toString().padLeft(2, '0'),
-              focusIdx: 2,
-              onTap: toggleDeviceList,
-            ),
-            // 3: MIDI CH OUT (collapsed)
-            buildRow(
-              label: 'MIDI CH OUT',
-              value: midiOutCh == -1 ? 'ANY' : (midiOutCh + 1).toString().padLeft(2, '0'),
               focusIdx: 3,
               onTap: toggleDeviceList,
             ),
-            // 4: INSTR (collapsed)
+            // 4: MIDI CH OUT (collapsed)
             buildRow(
-              label: 'INSTR',
-              value: midiPg >= 0 && midiPg < _instrumentNames.length ? _instrumentNames[midiPg] : '---',
+              label: 'MIDI CH OUT',
+              value: midiOutCh == -1 ? 'ANY' : (midiOutCh + 1).toString().padLeft(2, '0'),
               focusIdx: 4,
               onTap: toggleDeviceList,
             ),
-            // 5: BPM (collapsed)
+            // 5: INSTR (collapsed)
             buildRow(
-              label: 'BPM',
-              value: ref.watch(bpmProvider) > 0 ? ref.watch(bpmProvider).toInt().toString() : '120',
+              label: 'INSTR',
+              value: midiPg >= 0 && midiPg < _instrumentNames.length ? _instrumentNames[midiPg] : '---',
               focusIdx: 5,
               onTap: toggleDeviceList,
             ),
-            // 6: NOTE (collapsed)
+            // 6: BPM (collapsed)
             buildRow(
-              label: 'NOTE',
-              value: _noteDividerLabel(ref.watch(noteDividerProvider)),
+              label: 'BPM',
+              value: ref.watch(bpmProvider) > 0 ? ref.watch(bpmProvider).toInt().toString() : '120',
               focusIdx: 6,
               onTap: toggleDeviceList,
             ),
+            // 7: NOTE (collapsed)
+            buildRow(
+              label: 'NOTE',
+              value: _noteDividerLabel(ref.watch(noteDividerProvider)),
+              focusIdx: 7,
+              onTap: toggleDeviceList,
+            ),
             const SizedBox(height: 2),
-            // 7: Close Menu
+            // 8: Close Menu
             GestureDetector(
               onTap: widget.onCloseOverlay,
               child: Container(
                 decoration: BoxDecoration(
-                  color: !expanded && _focusIndex == 7
+                  color: !expanded && _focusIndex == 8
                       ? Colors.cyan.withValues(alpha: 0.25)
                       : Colors.transparent,
                   borderRadius: BorderRadius.circular(4),
@@ -567,7 +626,7 @@ class StatusOverlayState extends ConsumerState<StatusOverlay> {
                 child: Text(
                   '[X]  Close Menu',
                   style: TextStyle(
-                    color: focusColor(7),
+                    color: focusColor(8),
                     fontSize: 13,
                     fontFamily: 'monospace',
                   ),

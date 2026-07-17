@@ -1,0 +1,11 @@
+name: syntetika_audio
+description: Shared audio engine base for Syntetika Flutter projects.
+version: 1.0.0
+publish_to: none
+
+environment:
+  sdk: ^3.11.5
+
+dependencies:
+  flutter:
+    sdk: flutter
